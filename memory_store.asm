@@ -15,8 +15,6 @@ MemoryStoreDestHi:
   .byte 0
 MemoryStoreLength:
   .byte 0
-MemoryStoreReadRemaining:
-  .byte 0
 MemoryStoreBuffer:
   .fill 256, 0
 
@@ -26,20 +24,10 @@ memory_store_copy:
   lda MemoryStoreDestHi
   sta MEMORY_STORE_PTR+1
   ldy #0
-  lda MemoryStoreLength
-  beq memory_store_copy_256
-  sta MemoryStoreReadRemaining
 memory_store_copy_loop:
   lda MemoryStoreBuffer,y
   sta (MEMORY_STORE_PTR),y
   iny
-  dec MemoryStoreReadRemaining
+  cpy MemoryStoreLength         // length 0 matches when Y wraps, i.e. 256 bytes
   bne memory_store_copy_loop
-  rts
-
-memory_store_copy_256:
-  lda MemoryStoreBuffer,y
-  sta (MEMORY_STORE_PTR),y
-  iny
-  bne memory_store_copy_256
   rts

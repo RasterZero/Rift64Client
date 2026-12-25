@@ -31,6 +31,10 @@ render_endpoint:
   jsr print_string
   jsr print_endpoint_buffer
   jsr clear_endpoint_tail
+  lda endpoint_len            // put the cursor after the text, not at the edge
+  clc
+  adc #2                      // skip the "> " prompt
+  sta cursor_x
   jsr show_cursor
   rts
 

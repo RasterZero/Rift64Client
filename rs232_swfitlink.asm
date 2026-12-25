@@ -8,12 +8,7 @@
 //
 
 // KERNAL RS-232 workspace
-.const RIDBE   = $029b
-.const RIDBS   = $029c
-.const RODBS   = $029d
-.const rtail   = RIDBE
-.const rhead   = RIDBS
-.const rfree   = RODBS
+// (rtail, rhead and rfree are declared at the top of rift64.asm)
 .const JIFFIES = $a2
 
 // Receive buffer used by the original CCGMS driver.
@@ -30,12 +25,10 @@
 .const sw_ctrl = swift+3
 
 //----------------------------------------------------------------------
-// new NMI handler
+// new NMI handler (Y is never touched, so only A/X are saved)
 nmisw:
   pha
   txa
-  pha
-  tya
   pha
 sm1:  lda sw_stat
   and #%00001000  // mask out all but receive interrupt reg
@@ -50,8 +43,7 @@ sm1:  lda sw_stat
   bne nmi_no_reset
   jmp software_reset
 nmi_no_reset:
-  sec   // set carry upon return
-  bcs recch1
+  jmp nmisw_exit
 sm2:  lda sw_cmd
   ora #%00000010  // disable receive interrupts
 sm3:  sta sw_cmd
@@ -70,13 +62,11 @@ nmisw_buffer_ok:
 sm5:  lda sw_cmd
   and #%11111101  // re-enable receive interrupt
 sm6:  sta sw_cmd
-  clc
-recch1: pla
-  tay
+nmisw_exit:
   pla
   tax
   pla
-  jmp rs232_rti
+  rti
 
 //----------------------------------------------------------------------
 flow:
@@ -216,31 +206,44 @@ sm22: sta sw_cmd
 
 //----------------------------------------------------------------------
 // get byte from serial interface
+//
+// Two entry points share one body; both return the byte in A with carry clear
+// and preserve Y:
+//   sw_getxfer          poll once; carry SET if the ring is empty
+//   protocol_read_byte  wait until a byte arrives
+// This is the hottest code in the client: at 38400 baud a byte lands every
+// ~260 cycles and the receive NMI already takes ~100 of them.
 sw_getxfer:
   ldx rhead
   cpx rtail
-  beq sw_getxfer_empty // skip (empty buffer, return with carry set)
-  lda ribuf,x
-  pha
+  bne rx_take
+  rts                   // empty: the equal compare left carry set
+
+protocol_read_byte:
+  ldx rhead
+  cpx rtail
+  beq protocol_read_byte
+rx_take:
   inc rhead
   dec rfree
-  ldx paused  // are we stopped?
-  beq sw_getxfer_resume_done // no, don't bother
-  lda rfree // check buffer free
-  cmp #50   // against restart limit
-  bcs sw_getxfer_resume_done // is it larger than 50?
-  ldx #startsw  // if no, then don't start yet
+  lda paused            // are we stopped?
+  bne rx_check_resume
+rx_fetch:
+  lda ribuf,x
+  clc
+  rts
+rx_check_resume:
+  lda rfree
+  cmp #50               // drained below the restart limit yet?
+  bcs rx_fetch
+  txa
+  pha
+  ldx #startsw
   stx paused
   jsr flow
-sw_getxfer_resume_done:
-  clc
   pla
-sw_getxfer_empty:
-  rts
-
-// Standalone RTI target for this single-file conversion.
-rs232_rti:
-  rti
+  tax
+  jmp rx_fetch
 
 //----------------------------------------------------------------------
 // Hardware carrier detect (MOS 6551 ACIA /DCD, status register bit 5).

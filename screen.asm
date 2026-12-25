@@ -27,94 +27,120 @@ clear_screen:
   sta cursor_x
   sta cursor_y
   sta cursor_visible
-  // Point the four screen-page stores at the active screen base. Colour RAM
-  // is fixed at $D800 by hardware, so the colour stores are never rebased.
-  lda screen_base_hi
-  sta clear_scr_p0+2
-  clc
-  adc #1
-  sta clear_scr_p1+2
-  clc
-  adc #1
-  sta clear_scr_p2+2
-  clc
-  adc #1
-  sta clear_scr_p3+2
-  ldx #0
+  // Clear 4 x 250 cells per pass, counting X down from 250, so every store is
+  // based one byte below its block. Colour RAM is fixed at $D800 by hardware.
+  ldx screen_base_hi
+  stx clear_scr_p1+2
+  inx
+  stx clear_scr_p2+2
+  inx
+  stx clear_scr_p3+2
+  ldx screen_base_hi
+  dex
+  stx clear_scr_p0+2
+  ldx #250
 clear_page:
   lda #32
 clear_scr_p0:
-  sta $0400,x
+  sta $03ff,x
 clear_scr_p1:
-  sta $0500,x
+  sta $04f9,x
 clear_scr_p2:
-  sta $0600,x
-  lda #1
-  sta $d800,x
-  sta $d900,x
-  sta $da00,x
-  inx
-  bne clear_page
-  ldx #0
-clear_last:
-  lda #32
+  sta $05f3,x
 clear_scr_p3:
-  sta $0700,x
+  sta $06ed,x
   lda #1
-  sta $db00,x
-  inx
-  cpx #232
-  bne clear_last
+  sta $d800-1,x
+  sta $d800+249,x
+  sta $d800+499,x
+  sta $d800+749,x
+  dex
+  bne clear_page
   rts
 
-print_char:
-  cmp #$0a
-  beq print_newline
-  cmp #$0d
-  beq print_newline
-  cmp #$20
-  bcc print_dot
-  cmp #$7f
-  bcs print_dot
-  jsr ascii_to_screen_code
+// Zero-page pointers to the current screen/colour row, set by set_row. They
+// share $f7-$fa with the 'O' copy command; both are transient within a single
+// command, and no IRQ/NMI code touches them.
+.const SCR_ROW = $f7
+.const COL_ROW = $f9
+
+// Point SCR_ROW/COL_ROW at text row X (0..24). Preserves X, Y and carry.
+set_row:
+  lda screen_lo,x
+  sta SCR_ROW
+  sta COL_ROW
+  lda screen_hi,x
+  sta SCR_ROW+1
+  lda color_hi,x
+  sta COL_ROW+1
+  rts
+
+// Start a run of text: Y = cursor_x and the row pointers follow cursor_y.
+// Returns carry SET (pointers untouched) if the cursor row is off-screen.
+text_begin:
+  ldy cursor_x
   ldx cursor_y
   cpx #25
-  bcs print_done_char       // row off-screen: drop char, never index past the 25-row tables
-  pha
-  lda screen_lo,x
-  sta screen_store+1
-  lda screen_hi,x
-  sta screen_store+2
-  lda color_lo,x
-  sta color_store+1
-  lda color_hi,x
-  sta color_store+2
-  ldy cursor_x
-  pla
-screen_store:
-  sta $0400,y
-  lda text_color
-color_store:
-  sta $d800,y
-  inc cursor_x
-  lda cursor_x
-  cmp #40
-  bcc print_done_char
-print_newline:
-  lda #0
-  sta cursor_x
-  inc cursor_y
-  lda cursor_y
-  cmp #25
-  bcc print_done_char
-  lda #24
-  sta cursor_y
-print_done_char:
+  bcc set_row
   rts
 
-print_dot:
+// Print one character at column Y of the current row and advance Y. CR/LF and
+// running past column 39 move to the next row (cursor_x/cursor_y and the row
+// pointers are updated). The caller stores Y to cursor_x when its run ends.
+text_put:
+  cmp #$41
+  bcc text_put_low
+  cmp #$5b
+  bcs text_put_high
+  sbc #$3f                  // carry is clear, so this subtracts $40: A-Z -> 1-26
+  bne text_put_store
+text_put_high:
+  cmp #$7f
+  bcc text_put_store
+text_put_dot:
   lda #46
-  jmp print_char
+  bne text_put_store
+text_put_low:
+  cmp #$20
+  bcs text_put_store
+  cmp #$0d
+  beq text_newline
+  cmp #$0a
+  bne text_put_dot
+text_newline:
+  ldy #0
+  sty cursor_x
+  ldx cursor_y
+  inx
+  cpx #25
+  bcc text_newline_row
+  ldx #24
+text_newline_row:
+  stx cursor_y
+  jmp set_row
+text_put_store:
+  sta (SCR_ROW),y
+  lda text_color
+  sta (COL_ROW),y
+  iny
+  cpy #40
+  bcs text_newline
+  rts
+
+// Print one character at the cursor (single-character entry to text_put).
+print_char:
+  cmp #$0a
+  beq text_newline
+  cmp #$0d
+  beq text_newline
+  pha
+  jsr text_begin
+  pla
+  bcs print_done_char       // row off-screen: drop char, never index past the 25-row tables
+  jsr text_put
+  sty cursor_x
+print_done_char:
+  rts
 
 show_cursor:
   lda cursor_enabled
@@ -124,34 +150,16 @@ show_cursor:
   ldx cursor_x
   cpx #40
   bcs show_cursor_done
-  ldx cursor_y
-  cpx #25
+  jsr text_begin
   bcs show_cursor_done
-  lda screen_lo,x
-  sta cursor_screen_load+1
-  sta cursor_screen_store+1
-  lda screen_hi,x
-  sta cursor_screen_load+2
-  sta cursor_screen_store+2
-  lda color_lo,x
-  sta cursor_color_load+1
-  sta cursor_color_store+1
-  lda color_hi,x
-  sta cursor_color_load+2
-  sta cursor_color_store+2
-  ldy cursor_x
-cursor_screen_load:
-  lda $0400,y
+  lda (SCR_ROW),y
   sta cursor_saved_char
-cursor_color_load:
-  lda $d800,y
+  lda (COL_ROW),y
   sta cursor_saved_color
   lda #160
-cursor_screen_store:
-  sta $0400,y
+  sta (SCR_ROW),y
   lda text_color
-cursor_color_store:
-  sta $d800,y
+  sta (COL_ROW),y
   lda #1
   sta cursor_visible
 show_cursor_done:
@@ -160,77 +168,43 @@ show_cursor_done:
 hide_cursor:
   lda cursor_visible
   beq hide_cursor_done
-  ldx cursor_y
-  cpx #25
+  jsr text_begin
   bcs hide_cursor_off
-  lda screen_lo,x
-  sta hide_cursor_screen_store+1
-  lda screen_hi,x
-  sta hide_cursor_screen_store+2
-  lda color_lo,x
-  sta hide_cursor_color_store+1
-  lda color_hi,x
-  sta hide_cursor_color_store+2
-  ldy cursor_x
   lda cursor_saved_char
-hide_cursor_screen_store:
-  sta $0400,y
+  sta (SCR_ROW),y
   lda cursor_saved_color
-hide_cursor_color_store:
-  sta $d800,y
+  sta (COL_ROW),y
 hide_cursor_off:
   lda #0
   sta cursor_visible
 hide_cursor_done:
   rts
 
-ascii_to_screen_code:
-  cmp #$41
-  bcc ascii_code_done
-  cmp #$5b
-  bcs ascii_code_done
-  sec
-  sbc #64
-ascii_code_done:
-  rts
-
-screen_to_ascii:
-  cmp #$0d
-  beq screen_done
-  cmp #$41
-  bcc screen_done
-  cmp #$5b
-  bcs screen_done
-  clc
-  adc #$20
-screen_done:
-  rts
-
-put_window_char:
-  ldx cursor_x
-  cpx #40
-  bcs put_window_done
+// Start one row of a window: window_col = width left, Y = first column, row
+// pointers follow cursor_y. For an off-screen row Y starts at 40, so cell_put
+// discards the whole row (a window is at most 40 wide, so Y cannot wrap).
+window_row_begin:
+  lda window_width
+  sta window_col
+  ldy window_start_x
   ldx cursor_y
   cpx #25
-  bcs put_window_done
-  pha
-  ldx cursor_y
-  lda screen_lo,x
-  sta put_window_screen_store+1
-  lda screen_hi,x
-  sta put_window_screen_store+2
-  lda color_lo,x
-  sta put_window_color_store+1
-  lda color_hi,x
-  sta put_window_color_store+2
-  ldy cursor_x
-  pla
-put_window_screen_store:
-  sta $0400,y
+  bcc window_row_visible
+  ldy #40
+  rts
+window_row_visible:
+  jmp set_row
+
+// Store screen code A at column Y (dropped if Y >= 40), then advance Y.
+// Preserves X.
+cell_put:
+  cpy #40
+  bcs cell_put_skip
+  sta (SCR_ROW),y
   lda text_color
-put_window_color_store:
-  sta $d800,y
-put_window_done:
+  sta (COL_ROW),y
+cell_put_skip:
+  iny
   rts
 
 // Screen and color RAM row address lookup tables.
