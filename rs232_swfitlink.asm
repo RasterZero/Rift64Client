@@ -8,12 +8,7 @@
 //
 
 // KERNAL RS-232 workspace
-.const RIDBE   = $029b
-.const RIDBS   = $029c
-.const RODBS   = $029d
-.const rtail   = RIDBE
-.const rhead   = RIDBS
-.const rfree   = RODBS
+// (rtail, rhead and rfree are declared at the top of rift64.asm)
 .const JIFFIES = $a2
 
 // Receive buffer used by the original CCGMS driver.

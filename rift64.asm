@@ -47,6 +47,15 @@
 .const ptr = $fb
 .const ENDPOINT_MAX = 32
 
+// Receive ring pointers, in the KERNAL RS-232 workspace. Declared before first
+// use: KickAssembler does not resolve forward references to constants.
+.const RIDBE   = $029b
+.const RIDBS   = $029c
+.const RODBS   = $029d
+.const rtail   = RIDBE
+.const rhead   = RIDBS
+.const rfree   = RODBS
+
 start:
   // Bank out BASIC ROM — frees $A000-$BFFF as RAM
   lda $01
