@@ -4,11 +4,6 @@
 // Includes all command implementations: text, color, position, window,
 // border, scroll, memory, sprite, frame, capabilities, and helpers.
 
-protocol_read_byte:
-  jsr sw_getxfer
-  bcs protocol_read_byte
-  rts
-
 poll_keyboard:
   jsr GETIN
   beq poll_keyboard_done
@@ -16,72 +11,90 @@ poll_keyboard:
 poll_keyboard_done:
   rts
 
-// Dispatcher: table-driven. A parallel command/handler table is linearly
-// scanned in the SAME priority order as the old cmp/bne/jmp ladder (text first),
-// then control transfers to the handler via an RTS trampoline (push handler-1,
-// rts). This is stack-safe: protocol_handle_byte is jsr'd from protocol_loop and
-// every handler eventually rts's back to it, so pushing the handler address here
-// and rts-ing into it leaves exactly the caller's return address on the stack —
-// the handler's own rts returns to protocol_loop. ~90 bytes smaller than the
-// 29-entry branch ladder, and adding a command is just one row per table.
-.const phb_count = 31
+// Dispatcher: '?', '@' and 'A'-'Z' are contiguous ($3f-$5a), so those commands
+// index the handler tables directly; '!', '#' and '~' take the slots after them.
+// Control then transfers through an RTS trampoline (push handler-1, rts). This
+// is stack-safe: protocol_handle_byte is jsr'd from protocol_loop and every
+// handler eventually rts's back to it.
+.const PHB_FIRST = $3f      // '?'
+.const PHB_DIRECT = 28      // '?', '@', 'A'-'Z'
 protocol_handle_byte:
   and #$7f
-  ldx #0
-phb_loop:
-  cmp phb_cmd,x
+  sec
+  sbc #PHB_FIRST
+  tax
+  cpx #PHB_DIRECT
+  bcc phb_found
+  ldx #PHB_DIRECT
+  cmp #$e2                  // '!' - '?'
   beq phb_found
   inx
-  cpx #phb_count
-  bne phb_loop
-  rts                     // no matching command -> ignore
+  cmp #$e4                  // '#' - '?'
+  beq phb_found
+  inx
+  cmp #$3f                  // '~' - '?'
+  beq phb_found
+  rts                       // no matching command -> ignore
 phb_found:
   lda phb_hi,x
   pha
   lda phb_lo,x
   pha
-  rts                     // jumps to (handler-1)+1 = handler
+  rts                       // jumps to (handler-1)+1 = handler
 
-// Command bytes in original ladder order (index 0 checked first = highest prio).
-phb_cmd:
-  .byte 33, 84, 75, 80, 67, 87, 86, 66, 83, 82, 69, 77, 89, 64, 71
-  .byte 72, 63, 76, 81, 88, 90, 126, 70, 65, 73, 85, 74, 68, 78, 79
-  .byte 35                  // '#' -> protocol_animator (local block-copy animator)
-// Handler addresses minus 1 (RTS trampoline), same order as phb_cmd.
+// Handler addresses minus 1 (RTS trampoline): ? @ A-Z, then ! # ~
 phb_lo:
-  .byte <(protocol_text-1),          <(protocol_colored_text-1),   <(protocol_color-1)
-  .byte <(protocol_position-1),      <(protocol_clear-1),          <(protocol_window-1)
-  .byte <(protocol_colored_window-1),<(protocol_border-1),         <(protocol_save_buffer-1)
-  .byte <(protocol_restore_buffer-1),<(protocol_erase_line-1),     <(protocol_memory_store-1)
-  .byte <(protocol_sprite_set-1),    <(protocol_sprite_position-1),<(protocol_scroll_region-1)
-  .byte <(protocol_cursor_visibility-1),<(protocol_capabilities-1),<(protocol_length_text-1)
-  .byte <(protocol_color_block-1),   <(protocol_checked_window-1), <(protocol_checked_memory-1)
-  .byte <(protocol_frame-1),         <(protocol_charset_bank-1),   <(protocol_audio-1)
-  .byte <(protocol_display_mode-1),  <(protocol_sprite_mc-1),      <(protocol_telemetry-1)
-  .byte <(protocol_draw_metatile-1), <(protocol_raster_split-1),   <(protocol_copy_memory-1)
-  .byte <(protocol_animator-1)
+  .byte <(protocol_capabilities-1), <(protocol_sprite_position-1), <(protocol_audio-1)
+  .byte <(protocol_border-1), <(protocol_clear-1), <(protocol_draw_metatile-1)
+  .byte <(protocol_erase_line-1), <(protocol_charset_bank-1), <(protocol_scroll_region-1)
+  .byte <(protocol_cursor_visibility-1), <(protocol_display_mode-1), <(protocol_telemetry-1)
+  .byte <(protocol_color-1), <(protocol_length_text-1), <(protocol_memory_store-1)
+  .byte <(protocol_raster_split-1), <(protocol_copy_memory-1), <(protocol_position-1)
+  .byte <(protocol_color_block-1), <(protocol_restore_buffer-1), <(protocol_save_buffer-1)
+  .byte <(protocol_colored_text-1), <(protocol_sprite_mc-1), <(protocol_colored_window-1)
+  .byte <(protocol_window-1), <(protocol_checked_window-1), <(protocol_sprite_set-1)
+  .byte <(protocol_checked_memory-1), <(protocol_text-1), <(protocol_animator-1)
+  .byte <(protocol_frame-1)
 phb_hi:
-  .byte >(protocol_text-1),          >(protocol_colored_text-1),   >(protocol_color-1)
-  .byte >(protocol_position-1),      >(protocol_clear-1),          >(protocol_window-1)
-  .byte >(protocol_colored_window-1),>(protocol_border-1),         >(protocol_save_buffer-1)
-  .byte >(protocol_restore_buffer-1),>(protocol_erase_line-1),     >(protocol_memory_store-1)
-  .byte >(protocol_sprite_set-1),    >(protocol_sprite_position-1),>(protocol_scroll_region-1)
-  .byte >(protocol_cursor_visibility-1),>(protocol_capabilities-1),>(protocol_length_text-1)
-  .byte >(protocol_color_block-1),   >(protocol_checked_window-1), >(protocol_checked_memory-1)
-  .byte >(protocol_frame-1),         >(protocol_charset_bank-1),   >(protocol_audio-1)
-  .byte >(protocol_display_mode-1),  >(protocol_sprite_mc-1),      >(protocol_telemetry-1)
-  .byte >(protocol_draw_metatile-1), >(protocol_raster_split-1),   >(protocol_copy_memory-1)
-  .byte >(protocol_animator-1)
+  .byte >(protocol_capabilities-1), >(protocol_sprite_position-1), >(protocol_audio-1)
+  .byte >(protocol_border-1), >(protocol_clear-1), >(protocol_draw_metatile-1)
+  .byte >(protocol_erase_line-1), >(protocol_charset_bank-1), >(protocol_scroll_region-1)
+  .byte >(protocol_cursor_visibility-1), >(protocol_display_mode-1), >(protocol_telemetry-1)
+  .byte >(protocol_color-1), >(protocol_length_text-1), >(protocol_memory_store-1)
+  .byte >(protocol_raster_split-1), >(protocol_copy_memory-1), >(protocol_position-1)
+  .byte >(protocol_color_block-1), >(protocol_restore_buffer-1), >(protocol_save_buffer-1)
+  .byte >(protocol_colored_text-1), >(protocol_sprite_mc-1), >(protocol_colored_window-1)
+  .byte >(protocol_window-1), >(protocol_checked_window-1), >(protocol_sprite_set-1)
+  .byte >(protocol_checked_memory-1), >(protocol_text-1), >(protocol_animator-1)
+  .byte >(protocol_frame-1)
 
 protocol_text:
+  jsr text_begin
+  bcs protocol_text_drop
+protocol_text_loop:
+  jsr protocol_read_byte
+  and #$7f
+  cmp #$20
+  bcs protocol_text_put
+  cmp #13
+  beq protocol_text_done
+  cmp #10
+  beq protocol_text_done
+protocol_text_put:
+  jsr text_put
+  jmp protocol_text_loop
+protocol_text_done:
+  sty cursor_x
+  rts
+// Cursor row is off-screen: nothing can be drawn, so just skip to the CR/LF.
+protocol_text_drop:
   jsr protocol_read_byte
   and #$7f
   cmp #13
   beq protocol_done
   cmp #10
-  beq protocol_done
-  jsr print_char
-  jmp protocol_text
+  bne protocol_text_drop
+  rts
 
 protocol_colored_text:
   jsr protocol_read_hex_nibble
@@ -165,24 +178,16 @@ protocol_clear:
 
 protocol_erase_line:
   jsr protocol_read_hex_byte
-  sta erase_count
-  lda cursor_x
-  sta erase_start_x
-  lda cursor_y
-  sta erase_start_y
-protocol_erase_loop:
-  lda erase_count
   beq protocol_erase_done
+  sta window_col
+  jsr text_begin
+  bcs protocol_erase_done
+protocol_erase_loop:
   lda #32
-  jsr put_window_char
-  inc cursor_x
-  dec erase_count
-  jmp protocol_erase_loop
+  jsr cell_put
+  dec window_col
+  bne protocol_erase_loop
 protocol_erase_done:
-  lda erase_start_x
-  sta cursor_x
-  lda erase_start_y
-  sta cursor_y
   rts
 
 protocol_capabilities:
@@ -200,22 +205,39 @@ protocol_nak:
 
 protocol_length_text:
   jsr protocol_read_hex_byte
-  sta transfer_remaining
-  beq protocol_length_text_256
+  sta transfer_remaining        // 0 counts down through 256 bytes
+  jsr text_begin
+  bcs protocol_length_text_slow
 protocol_length_text_loop:
   jsr protocol_read_byte
   and #$7f
-  jsr print_char
+  jsr text_put
   dec transfer_remaining
   bne protocol_length_text_loop
+  sty cursor_x
   jmp protocol_ack
-protocol_length_text_256:
+// Cursor row is off-screen: print_char drops text until a CR/LF brings it back.
+protocol_length_text_slow:
   jsr protocol_read_byte
   and #$7f
   jsr print_char
   dec transfer_remaining
-  bne protocol_length_text_256
+  bne protocol_length_text_slow
   jmp protocol_ack
+
+// Read transfer_remaining bytes (0 = 256) into MemoryStoreBuffer, adding each
+// one to checksum_calc.
+read_payload:
+  ldy #0
+read_payload_loop:
+  jsr protocol_read_byte        // returns carry clear
+  sta MemoryStoreBuffer,y
+  adc checksum_calc
+  sta checksum_calc
+  iny
+  dec transfer_remaining
+  bne read_payload_loop
+  rts
 
 protocol_color_block:
   jsr protocol_read_hex_byte
@@ -303,20 +325,10 @@ protocol_checked_window:
   jsr read_clamp_height
   sta window_height
   jsr compute_window_total
-  lda transfer_total
   sta transfer_remaining
   lda #0
   sta checksum_calc
-  ldy #0
-checked_window_read_loop:
-  jsr protocol_read_byte
-  sta MemoryStoreBuffer,y
-  clc
-  adc checksum_calc
-  sta checksum_calc
-  iny
-  dec transfer_remaining
-  bne checked_window_read_loop
+  jsr read_payload
   jsr protocol_read_hex_byte
   cmp checksum_calc
   beq checked_window_valid
@@ -327,33 +339,21 @@ checked_window_valid:
   sta window_start_x
   lda #0
   sta buffer_index
-  sta window_row
 checked_window_row_loop:
-  lda window_row
-  cmp window_height
-  beq checked_window_done
-  lda window_start_x
-  sta cursor_x
-  lda #0
-  sta window_col
+  jsr window_row_begin
+  ldx buffer_index
 checked_window_col_loop:
-  lda window_col
-  cmp window_width
-  beq checked_window_next_row
-  ldy buffer_index
-  lda MemoryStoreBuffer,y
+  lda MemoryStoreBuffer,x
   and #$7f
-  jsr put_window_char
-  inc cursor_x
-  inc buffer_index
-  inc window_col
-  jmp checked_window_col_loop
-checked_window_next_row:
+  jsr cell_put
+  inx
+  dec window_col
+  bne checked_window_col_loop
+  stx buffer_index
   inc cursor_y
-  inc window_row
-  jmp checked_window_row_loop
-checked_window_done:
-  rts
+  dec window_height
+  bne checked_window_row_loop
+  jmp window_done
 
 protocol_checked_memory:
   jsr protocol_read_hex_byte
@@ -362,20 +362,10 @@ protocol_checked_memory:
   sta MemoryStoreDestLo
   jsr protocol_read_hex_byte
   sta MemoryStoreLength
-  lda MemoryStoreLength
   sta transfer_remaining
   lda #0
   sta checksum_calc
-  ldy #0
-checked_memory_read_loop:
-  jsr protocol_read_byte
-  sta MemoryStoreBuffer,y
-  clc
-  adc checksum_calc
-  sta checksum_calc
-  iny
-  dec transfer_remaining
-  bne checked_memory_read_loop
+  jsr read_payload
   jsr protocol_read_hex_byte
   cmp checksum_calc
   beq checked_memory_valid
@@ -395,28 +385,7 @@ protocol_frame:
   clc
   adc checksum_calc
   sta checksum_calc
-  ldy #0
-  lda frame_length
-  beq frame_read_256
-frame_read_loop:
-  jsr protocol_read_byte
-  sta MemoryStoreBuffer,y
-  clc
-  adc checksum_calc
-  sta checksum_calc
-  iny
-  dec transfer_remaining
-  bne frame_read_loop
-  jmp frame_read_done
-frame_read_256:
-  jsr protocol_read_byte
-  sta MemoryStoreBuffer,y
-  clc
-  adc checksum_calc
-  sta checksum_calc
-  iny
-  bne frame_read_256
-frame_read_done:
+  jsr read_payload
   jsr protocol_read_hex_byte
   cmp checksum_calc
   beq frame_valid
@@ -434,26 +403,27 @@ frame_clear:
 frame_text:
   lda frame_length
   sta transfer_remaining
-  ldy #0
+  lda #0
+  sta buffer_index
 frame_text_loop:
-  lda MemoryStoreBuffer,y
+  ldx buffer_index              // print_char clobbers X and Y
+  lda MemoryStoreBuffer,x
   and #$7f
   jsr print_char
-  iny
+  inc buffer_index
   dec transfer_remaining
   bne frame_text_loop
   rts
 
+// Returns A = window_width * window_height (low byte).
 compute_window_total:
   lda #0
-  sta transfer_total
   ldx window_height
 compute_window_total_row:
   clc
   adc window_width
   dex
   bne compute_window_total_row
-  sta transfer_total
   rts
 
 protocol_cursor_visibility:
@@ -478,23 +448,8 @@ protocol_memory_store:
   sta MemoryStoreDestLo
   jsr protocol_read_hex_byte
   sta MemoryStoreLength
-  ldy #0
-  lda MemoryStoreLength
-  beq protocol_memory_read_256
-  sta MemoryStoreReadRemaining
-protocol_memory_read_loop:
-  jsr protocol_read_byte
-  sta MemoryStoreBuffer,y
-  iny
-  dec MemoryStoreReadRemaining
-  bne protocol_memory_read_loop
-  jmp memory_store_copy
-
-protocol_memory_read_256:
-  jsr protocol_read_byte
-  sta MemoryStoreBuffer,y
-  iny
-  bne protocol_memory_read_256
+  sta transfer_remaining
+  jsr read_payload              // checksum is accumulated but not used
   jmp memory_store_copy
 
 // Common sprite parameter reader: reads 8 hex bytes into Sprite* variables.
@@ -613,31 +568,23 @@ protocol_window:
 
   lda cursor_x
   sta window_start_x
-  lda #0
-  sta window_row
 protocol_window_row_loop:
-  lda window_row
-  cmp window_height
-  beq protocol_window_done
-  lda window_start_x
-  sta cursor_x
-  lda #0
-  sta window_col
+  jsr window_row_begin
 protocol_window_col_loop:
-  lda window_col
-  cmp window_width
-  beq protocol_window_next_row
   jsr protocol_read_byte
   and #$7f
-  jsr put_window_char
-  inc cursor_x
-  inc window_col
-  jmp protocol_window_col_loop
-protocol_window_next_row:
+  jsr cell_put
+  dec window_col
+  bne protocol_window_col_loop
   inc cursor_y
-  inc window_row
-  jmp protocol_window_row_loop
-protocol_window_done:
+  dec window_height
+  bne protocol_window_row_loop
+// Leave the cursor just right of the window, on the row below it.
+window_done:
+  lda window_start_x
+  clc
+  adc window_width
+  sta cursor_x
   rts
 
 protocol_colored_window:
@@ -648,7 +595,7 @@ protocol_colored_window:
 
 protocol_border:
   jsr read_clamp_width
-  sta border_width
+  sta window_width
 
   jsr read_clamp_height
   sta border_height
@@ -671,80 +618,45 @@ protocol_border:
   sta border_char_table+8
 
   lda cursor_x
-  sta border_start_x
+  sta window_start_x
   lda cursor_y
   sta border_start_y
   lda #0
   sta border_row
 protocol_border_row_loop:
+  jsr window_row_begin
+  // X = table row: 0 = top edge, 3 = middle, 6 = bottom edge
+  ldx #0
   lda border_row
-  cmp border_height
-  beq protocol_border_done
-  lda #0
-  sta border_col
-protocol_border_col_loop:
-  lda border_col
-  cmp border_width
-  beq protocol_border_next_row
-  jsr select_border_char
-  pha
-  lda border_start_x
-  clc
-  adc border_col
-  sta cursor_x
-  lda border_start_y
-  clc
-  adc border_row
-  sta cursor_y
-  pla
-  jsr put_window_char
-  inc border_col
-  jmp protocol_border_col_loop
-protocol_border_next_row:
-  inc border_row
-  jmp protocol_border_row_loop
-protocol_border_done:
-  lda border_start_x
-  sta cursor_x
-  lda border_start_y
-  sta cursor_y
-  rts
-
-// Border character selection via lookup table.
-// Index: bit1 = top/bottom edge, bit0 = left/right edge
-// Rows: top=0, middle=3, bottom=6. Cols: left=0, mid=1, right=2.
-select_border_char:
-  lda #0
-  tax
-  // Determine row class: 0=top, 3=middle, 6=bottom
-  lda border_row
-  bne sbc_not_top
-  // top row → X=0
-  jmp sbc_col
-sbc_not_top:
-  clc
-  adc #1
-  cmp border_height
-  bne sbc_mid_row
-  ldx #6
-  jmp sbc_col
-sbc_mid_row:
+  beq protocol_border_draw
   ldx #3
-sbc_col:
-  // Determine col class: 0=left, 1=middle, 2=right
-  lda border_col
-  beq sbc_lookup
   clc
   adc #1
-  cmp border_width
-  bne sbc_col_mid
-  inx
-  inx
-  jmp sbc_lookup
-sbc_col_mid:
-  inx
-sbc_lookup:
-  lda border_char_table,x
+  cmp border_height
+  bne protocol_border_draw
+  ldx #6
+protocol_border_draw:
+  lda border_char_table,x       // left edge
+  jsr cell_put
+  dec window_col
+  beq protocol_border_next_row  // one column wide: left edge only
+protocol_border_mid:
+  dec window_col
+  beq protocol_border_right
+  lda border_char_table+1,x
+  jsr cell_put
+  jmp protocol_border_mid
+protocol_border_right:
+  lda border_char_table+2,x
+  jsr cell_put
+protocol_border_next_row:
+  inc cursor_y
+  inc border_row
+  lda border_row
+  cmp border_height
+  bne protocol_border_row_loop
+  lda border_start_y            // cursor returns to the top-left corner
+  sta cursor_y
   rts
 
 // 9-byte table: [top-left, top-mid, top-right, mid-left, mid-mid, mid-right, bot-left, bot-mid, bot-right]
@@ -932,7 +844,7 @@ protocol_read_hex_byte:
 
 // Read A consecutive hex-byte args from the wire into temp_args+0..A-1.
 // A = count (1..8). Loop state is held in memory because protocol_read_hex_byte
-// (-> sw_getxfer) clobbers A/X/Y. Used by the soundbridge command wrappers to
+// (-> protocol_read_byte) clobbers A/X. Used by the soundbridge command wrappers to
 // collapse repeated `jsr protocol_read_hex_byte / sta temp_args+N` blocks.
 read_hex_args:
   sta read_args_n
@@ -1011,50 +923,13 @@ clamp_to_one:
 //
 // Acks with 'A' after render completes.
 protocol_draw_metatile:
-  jsr protocol_read_hex_byte
-  sta MT_TileMode
-  jsr protocol_read_hex_byte
-  sta MT_MapPtrLo
-  jsr protocol_read_hex_byte
-  sta MT_MapPtrHi
-  jsr protocol_read_hex_byte
-  sta MT_MapWidth
-  jsr protocol_read_hex_byte
-  sta MT_MapHeight
-  jsr protocol_read_hex_byte
-  sta MT_MetaPtrHi
-  jsr protocol_read_hex_byte
-  sta MT_TargetPtrLo
-  jsr protocol_read_hex_byte
-  sta MT_TargetPtrHi
-  jsr protocol_read_hex_byte
-  sta MT_TargetStride
-  jsr protocol_read_hex_byte
-  sta MT_WindowWidth
-  jsr protocol_read_hex_byte
-  sta MT_WindowHeight
-  jsr protocol_read_hex_byte
-  sta MT_X
-  jsr protocol_read_hex_byte
-  sta MT_Y
-  jsr protocol_read_hex_byte
-  sta MT_OffX
-  jsr protocol_read_hex_byte
-  sta MT_OffY
-  jsr protocol_read_hex_byte
-  sta MT_FillChar
-  jsr protocol_read_hex_byte
-  sta MT_ColorMode
-  jsr protocol_read_hex_byte
-  sta MT_ColorTgtLo
-  jsr protocol_read_hex_byte
-  sta MT_ColorTgtHi
-  jsr protocol_read_hex_byte
-  sta MT_ColorSrcLo
-  jsr protocol_read_hex_byte
-  sta MT_ColorSrcHi
-  jsr protocol_read_hex_byte
-  sta MT_ColorFill
+  ldy #0                        // the config block is in wire order
+protocol_draw_metatile_args:
+  jsr protocol_read_hex_byte    // preserves Y
+  sta MT_TileMode,y
+  iny
+  cpy #22
+  bne protocol_draw_metatile_args
   jsr MT_RenderWindow
   jmp protocol_ack
 
@@ -1109,19 +984,41 @@ protocol_copy_memory:
   jsr protocol_read_hex_byte
   sta copy_len_lo
 
-  ldy #0
-copy_page_loop:
+  // Whole pages: absolute-indexed and unrolled x2 (12.5 cycles/byte instead of
+  // 16). Bytes still move strictly in ascending order, so overlapping copies
+  // behave exactly as before.
   lda copy_len_hi
   beq copy_remainder
+  lda COPY_SRC_PTR
+  sta copy_ld0+1
+  sta copy_ld1+1
+  lda COPY_DEST_PTR
+  sta copy_st0+1
+  sta copy_st1+1
+  ldy #0
+copy_page_loop:
+  lda COPY_SRC_PTR+1
+  sta copy_ld0+2
+  sta copy_ld1+2
+  lda COPY_DEST_PTR+1
+  sta copy_st0+2
+  sta copy_st1+2
 copy_page_inner:
-  lda (COPY_SRC_PTR),y
-  sta (COPY_DEST_PTR),y
+copy_ld0:
+  lda $ffff,y
+copy_st0:
+  sta $ffff,y
+  iny
+copy_ld1:
+  lda $ffff,y
+copy_st1:
+  sta $ffff,y
   iny
   bne copy_page_inner
   inc COPY_SRC_PTR+1
   inc COPY_DEST_PTR+1
   dec copy_len_hi
-  jmp copy_page_loop
+  bne copy_page_loop
 
 copy_remainder:
   lda copy_len_lo

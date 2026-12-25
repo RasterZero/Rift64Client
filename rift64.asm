@@ -7,7 +7,7 @@
 //                end at or below $4000 (CODE_LIMIT guard at the end of this file)
 //   $4000-$CFFF  Server upload zone (bitmaps, fonts, music, metatiles);
 //                wiped to zero by hardware_init on every connect/reset
-//   $A000-$AF9F  Screen save buffers inside the zone (BASIC ROM banked out)
+//   $A000-$AFE7  Screen save buffers inside the zone (BASIC ROM banked out)
 //   $C000-$C3FF  Default SFX/drum script bank (16 x 64-byte slots, movable via AB)
 //
 // Load and run with: LOAD "RIFT64",8,1 then RUN
@@ -203,6 +203,11 @@ protocol_got_byte:
   jsr hide_cursor
   pla
   jsr protocol_handle_byte
+  // Only redraw the cursor once the ring has drained. If more bytes are
+  // waiting, the next command would just hide it again.
+  ldx rhead
+  cpx rtail
+  bne protocol_loop
   jsr show_cursor
   jmp protocol_loop
 
@@ -297,10 +302,12 @@ done:
 // Screen save buffers — located in RAM at $A000 (freed BASIC ROM area).
 // Declared before module imports so forward references from imported
 // files (e.g. protocol.asm save/restore handlers) resolve in pass 1.
+// Each buffer MUST be page-aligned: the save/restore handlers patch only the
+// high byte of each address, so all four have to share the same low byte.
 .const screen_buffer_0 = $a000
-.const color_buffer_0  = $a000 + 1000
-.const screen_buffer_1 = $a000 + 2000
-.const color_buffer_1  = $a000 + 3000
+.const color_buffer_0  = $a400
+.const screen_buffer_1 = $a800
+.const color_buffer_1  = $ac00
 
 .import source "ui_input.asm"
 
@@ -354,27 +361,13 @@ window_height:
   .byte 0
 window_start_x:
   .byte 0
-window_row:
-  .byte 0
 window_col:
   .byte 0
-border_width:
-  .byte 0
 border_height:
-  .byte 0
-border_start_x:
   .byte 0
 border_start_y:
   .byte 0
 border_row:
-  .byte 0
-border_col:
-  .byte 0
-erase_count:
-  .byte 0
-erase_start_x:
-  .byte 0
-erase_start_y:
   .byte 0
 SpriteEnabled:
   .byte 0
@@ -405,8 +398,6 @@ scroll_char:
 scroll_color:
   .byte 0
 transfer_remaining:
-  .byte 0
-transfer_total:
   .byte 0
 checksum_calc:
   .byte 0
@@ -498,8 +489,9 @@ hangup_cmd:
 dial_prefix:
   .byte 65,84,68,84,0
 default_endpoint:
-  // "rift64.com:64001"
-  .byte 114,105,102,116,54,52,46,99,111,109,58,54,52,48,48,49,0
+  // "RIFT64.COM:64001" -- uppercase, like typed input: lowercase codes display
+  // as graphics symbols in the uppercase character set.
+  .byte 82,73,70,84,54,52,46,67,79,77,58,54,52,48,48,49,0
 client_ready:
   .byte 82,69,65,68,89,13,0
 
@@ -514,7 +506,7 @@ no_carrier_token:
 capability_msg:
   // "RIFT64 V1.2 !#?@ABCDEFGHIJKLMNOPQRSTUVWXYZ~ ACK\r"
   // Version token (V1.2) is parsed by the SDK's ExtractClientVersion; the
-  // letter list is the FULL command dispatch set (phb_cmd) -- keep both in
+  // letter list is the FULL command dispatch set (phb_lo) -- keep both in
   // sync when adding commands or bumping the version.
   .byte 82,73,70,84,54,52,32                                    // "RIFT64 "
   .byte 86,49,46,50,32                                          // "V1.2 "
